@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.6
+
+- Configure → Local network messaging creates, edits, and deletes a Shelly LNM group (address and port, transmit components, receive, and RPC). The default address is 239.255.0.1:3333. One device can then be copied, including to the same model. A group uses the same all / model / room / unnamed picker. Only ticked settings are sent, in the background. Unsupported devices are skipped with a reason: firmware older than 2.0.0-beta3, the LNM component is not present, a battery model, Shelly 2PM Gen4, Plus Plug UK, Plus Uni, or an end-of-life Gen2.
+- Each Shelly device page shows the groups and the sent and received message counters. Transmit, receive, and RPC switches follow the lowest instance id. An address change is stored and needs a device restart. Shelly Installer does not reboot the device.
+- `shelly_bulk.set_lnm` is the service form of the same change. A control you switched off stays off after this upgrade.
+
 ## 0.3.5
 
 - Every startup removes a duplicate installer device when another companion already belongs to the same Shelly MAC. The linked companion keeps its entity ids. A name, icon, or disabled switch set on the duplicate is copied onto that linked entity. Each removal is logged.

@@ -442,3 +442,51 @@ bulk_set:
           min: 0
           max: 10800
           mode: box
+
+set_lnm:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: shelly
+          multiple: true
+    area_id:
+      selector:
+        area:
+          multiple: true
+    site:
+      selector:
+        text:
+    mac:
+      selector:
+        text:
+    all:
+      selector:
+        boolean:
+    model:
+      selector:
+        text:
+    addr:
+      selector:
+        text:
+    instance_id:
+      selector:
+        number:
+          min: 200
+          max: 299
+          mode: box
+    tx_enable:
+      selector:
+        boolean:
+    tx_components:
+      selector:
+        text:
+    rx_enable:
+      selector:
+        boolean:
+    rpc_enable:
+      selector:
+        boolean:
+    delete:
+      selector:
+        boolean:
