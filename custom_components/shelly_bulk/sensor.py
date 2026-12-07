@@ -36,6 +36,9 @@ async def async_setup_entry(
         entities.append(ShellyIpSensor(runtime, shelly_entry))
         entities.append(ShellyWifiSensor(runtime, shelly_entry, "ssid"))
         entities.append(ShellyWifiSensor(runtime, shelly_entry, "rssi"))
+        entities.append(LnmSensor(runtime, shelly_entry))
+        entities.append(LnmCounterSensor(runtime, shelly_entry, "tx_msgs"))
+        entities.append(LnmCounterSensor(runtime, shelly_entry, "rx_msgs"))
     async_add_entities(entities)
 
 
@@ -226,3 +229,106 @@ class ShellyWifiSensor(CoordinatorEntity, SensorEntity):
     def native_value(self):
         network = (self.coordinator.data or {}).get("network") or {}
         return network.get(self._key)
+
+
+class LnmSensor(CoordinatorEntity, SensorEntity):
+    """Local Network Messaging groups on one Shelly, with message counters."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = True
+    _attr_has_entity_name = True
+    _attr_translation_key = "lnm"
+
+    def __init__(self, runtime: FleetRuntime, shelly_entry) -> None:
+        super().__init__(runtime.device_coordinator(shelly_entry))
+        self.runtime = runtime
+        self._entry = shelly_entry
+        self._attr_unique_id = f"{shelly_entry.entry_id}_lnm"
+        self._attr_device_info = shelly_device_info(runtime.hass, shelly_entry)
+
+    def _lnm(self) -> dict:
+        return (self.coordinator.data or {}).get("lnm") or {}
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.coordinator.data)
+
+    @property
+    def native_value(self) -> str | None:
+        lnm = self._lnm()
+        if not lnm:
+            return None
+        if not lnm.get("supported"):
+            return "unsupported"
+        instances = lnm.get("instances") or []
+        if not instances:
+            return "not_configured"
+        if len(instances) == 1:
+            return str(instances[0].get("addr") or "not_configured")
+        return f"{len(instances)} groups"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        lnm = self._lnm()
+        instances = []
+        for item in lnm.get("instances") or []:
+            instances.append(
+                {
+                    "id": item.get("id"),
+                    "address": item.get("addr"),
+                    "transmit": item.get("tx_enable"),
+                    "transmit_components": item.get("tx_components") or [],
+                    "receive": item.get("rx_enable"),
+                    "rpc": item.get("rpc_enable"),
+                    "messages_sent": item.get("tx_msgs"),
+                    "messages_received": item.get("rx_msgs"),
+                    "since": item.get("since"),
+                }
+            )
+        return {
+            "firmware": lnm.get("firmware") or "",
+            "reason": lnm.get("reason") or "",
+            "instances": instances,
+        }
+
+
+class LnmCounterSensor(CoordinatorEntity, SensorEntity):
+    """Sum of LNM transmit or receive counters across the groups on one device."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = True
+    _attr_has_entity_name = True
+    _attr_native_unit_of_measurement = "messages"
+
+    def __init__(self, runtime: FleetRuntime, shelly_entry, key: str) -> None:
+        super().__init__(runtime.device_coordinator(shelly_entry))
+        self.runtime = runtime
+        self._entry = shelly_entry
+        self._key = key
+        suffix = "lnm_tx_messages" if key == "tx_msgs" else "lnm_rx_messages"
+        self._attr_unique_id = f"{shelly_entry.entry_id}_{suffix}"
+        self._attr_translation_key = suffix
+        self._attr_device_info = shelly_device_info(runtime.hass, shelly_entry)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+    @property
+    def native_value(self) -> int | None:
+        lnm = (self.coordinator.data or {}).get("lnm") or {}
+        if not lnm.get("supported"):
+            return None
+        instances = lnm.get("instances") or []
+        if not instances:
+            return None
+        total = 0
+        for item in instances:
+            value = item.get(self._key)
+            if isinstance(value, bool) or value is None:
+                continue
+            try:
+                total += int(value)
+            except (TypeError, ValueError):
+                continue
+        return total

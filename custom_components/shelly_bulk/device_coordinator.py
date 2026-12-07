@@ -16,6 +16,7 @@ from typing import Any
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .advanced import SWITCH_SETTINGS, _output_kind, read_setting
+from .lnm import read_lnm
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +74,7 @@ class ShellyDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             output = await _read_output(session, config)
             consumption = await _read_consumption(session, config)
             network = await _read_network(session, host)
+            lnm = await _read_lnm(session)
         finally:
             await session.shutdown()
         self.runtime._network[entry.entry_id] = network
@@ -84,7 +86,21 @@ class ShellyDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "output": output,
             "consumption": consumption,
             "network": network,
+            "lnm": lnm,
         }
+
+    def patch_lnm(self, instance_id: int, field: str, value: Any) -> None:
+        """Publish one LNM flag just written, without opening another session."""
+        data = dict(self.data or {})
+        lnm = dict(data.get("lnm") or {})
+        instances = [dict(item) for item in lnm.get("instances") or []]
+        for item in instances:
+            if item.get("id") == instance_id:
+                item[field] = value
+        lnm["instances"] = instances
+        data["lnm"] = lnm
+        data["online"] = True
+        self.async_set_updated_data(data)
 
     def patch_setting(self, key: str, value: Any) -> None:
         """Publish a value just written, without opening another session."""
@@ -148,6 +164,22 @@ async def _read_consumption(session, config: dict[str, Any]) -> dict[str, Any]:
         "types": types,
         "values": {channel: channel_consumption(types, channel) for channel in channels},
     }
+
+
+async def _read_lnm(session) -> dict[str, Any]:
+    """LNM status for the device page. A failure here does not fail the other reads."""
+    try:
+        return (await read_lnm(session)).as_dict()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("Local Network Messaging read failed: %s", err)
+        return {
+            "supported": False,
+            "reason": str(err),
+            "firmware": "",
+            "component_present": False,
+            "instances": [],
+            "tx_choices": [],
+        }
 
 
 async def _read_network(session, host: str) -> dict[str, Any]:

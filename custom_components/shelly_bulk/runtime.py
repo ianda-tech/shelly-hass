@@ -830,6 +830,46 @@ class FleetRuntime:
         finally:
             await session.shutdown()
 
+    async def read_device_lnm(self, entry_id: str):
+        """Read Local Network Messaging support and instances from one Shelly."""
+        from .lnm import read_lnm
+
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        if entry is None or entry.domain != SHELLY_DOMAIN:
+            raise ServiceValidationError("That Shelly is not installed")
+        session = await self._open_shelly(entry)
+        try:
+            return await read_lnm(session)
+        finally:
+            await session.shutdown()
+
+    async def save_device_lnm(self, entry_id: str, change: dict[str, Any]):
+        """Create, update, or delete one LNM instance. Does not reboot the device."""
+        from .lnm import apply_lnm
+
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        if entry is None or entry.domain != SHELLY_DOMAIN:
+            raise ServiceValidationError("That Shelly is not installed")
+        session = await self._open_shelly(entry)
+        try:
+            result = await apply_lnm(session, change)
+        finally:
+            await session.shutdown()
+        if result.status == "ok":
+            self._refresh_lnm(entry_id)
+        return result
+
+    def _refresh_lnm(self, entry_id: str) -> None:
+        coordinator = self._device_coordinators.get(entry_id)
+        if coordinator is None:
+            return
+        self.entry.async_create_background_task(
+            self.hass,
+            coordinator.async_request_refresh(),
+            name="shelly_bulk_lnm_refresh",
+            eager_start=True,
+        )
+
     async def save_device_form(self, entry_id: str, values: dict[str, Any]) -> dict[str, str]:
         """Apply the form, then update Home Assistant and the device list row."""
         entry = self.hass.config_entries.async_get_entry(entry_id)
@@ -1255,6 +1295,77 @@ class FleetRuntime:
         if csv_changes and entry.unique_id:
             await self._write_csv_changes(str(entry.unique_id), csv_changes)
         return "ok", ""
+
+    def start_lnm_apply(self, entry_ids: list[str], change: dict[str, Any]) -> int:
+        """Apply one Local Network Messaging change in the background."""
+        ids = list(dict.fromkeys(entry_ids))
+        payload = dict(change)
+        self.hass.async_create_background_task(
+            self._lnm_apply(ids, payload),
+            name="shelly_bulk_lnm",
+        )
+        self._notify(
+            "Shelly Installer",
+            f"Applying Local Network Messaging to {len(ids)} devices.",
+            "shelly_bulk_lnm",
+        )
+        return len(ids)
+
+    async def _lnm_apply(self, entry_ids: list[str], change: dict[str, Any]) -> None:
+        semaphore = asyncio.Semaphore(5)
+        ok = failed = skipped = 0
+        lines: list[str] = []
+
+        async def _one(entry_id: str) -> None:
+            nonlocal ok, failed, skipped
+            async with semaphore:
+                entry = self.hass.config_entries.async_get_entry(entry_id)
+                mac = str(entry.unique_id or entry_id) if entry else entry_id
+                ip = str(entry.data.get("host") or "") if entry else ""
+                label = next((card.label for card in self.device_cards() if card.entry_id == entry_id), mac)
+                try:
+                    status, reason = await asyncio.wait_for(self._lnm_one(entry, change), timeout=30)
+                except asyncio.TimeoutError:
+                    status, reason = "failed", "Timed out"
+                except Exception as err:  # noqa: BLE001
+                    status, reason = "failed", self.redact(str(err))
+                if status == "ok":
+                    ok += 1
+                elif status == "skipped":
+                    skipped += 1
+                else:
+                    failed += 1
+                self.record(mac, status, reason, count=False, ip=ip, host=ip)
+                lines.append(f"{label}: {status}" + (f" ({reason})" if reason else ""))
+                self._notify(
+                    "Shelly Installer",
+                    f"Applying Local Network Messaging to {len(entry_ids)} devices.\n"
+                    f"{ok} ok, {failed} failed, {skipped} skipped, {len(entry_ids) - ok - failed - skipped} left.\n"
+                    + "\n".join(lines[-8:]),
+                    "shelly_bulk_lnm",
+                )
+
+        await asyncio.gather(*(_one(entry_id) for entry_id in entry_ids))
+        self._notify(
+            "Shelly Installer",
+            f"Finished Local Network Messaging. {ok} ok, {failed} failed, {skipped} skipped.\n"
+            + "\n".join(lines[-20:]),
+            "shelly_bulk_lnm",
+        )
+
+    async def _lnm_one(self, entry: ConfigEntry | None, change: dict[str, Any]) -> tuple[str, str]:
+        from .lnm import LnmInputError, apply_lnm
+
+        if entry is None:
+            return "failed", "Device is no longer installed"
+        session = await self._open_shelly(entry, attempts=1)
+        try:
+            result = await apply_lnm(session, change)
+        except LnmInputError as err:
+            return "failed", str(err)
+        finally:
+            await session.shutdown()
+        return result.status, self.redact(result.reason)
 
     async def async_import_allowlist(self, filename: str, replace: bool = True) -> int:
         path = resolve_config_path(self.hass.config.path(), filename)
@@ -1870,6 +1981,28 @@ class FleetRuntime:
         if key in {"input_mode", "power_on_state"}:
             self.notify()
         return read_back
+
+    async def write_lnm_switch(self, entry: ConfigEntry, key: str, value: bool, instance_id: int) -> bool:
+        """Set transmit, receive, or RPC on one existing LNM instance."""
+        from .lnm import apply_lnm
+
+        field = {"lnm_tx": "tx_enable", "lnm_rx": "rx_enable", "lnm_rpc": "rpc_enable"}[key]
+        session = await self._open_shelly(entry)
+        try:
+            result = await apply_lnm(
+                session,
+                {
+                    "action": "upsert",
+                    "instance_id": instance_id,
+                    "must_exist": True,
+                    field: bool(value),
+                },
+            )
+        finally:
+            await session.shutdown()
+        if result.status != "ok":
+            raise ServiceValidationError(result.reason or "The device did not keep this value.")
+        return bool(value)
 
     async def _open_shelly(self, entry: ConfigEntry, attempts: int | None = None):
         host = entry.data.get(CONF_HOST)

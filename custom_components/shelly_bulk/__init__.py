@@ -27,6 +27,7 @@ from .const import (
     SERVICE_AUDIT_SECURITY,
     SERVICE_BULK_SET,
     SERVICE_SET_ADVANCED,
+    SERVICE_SET_LNM,
     SERVICE_PROVISION_HOTSPOT,
     SERVICE_RETRY_FAILED,
     SERVICE_SCAN_HOTSPOTS,
@@ -147,6 +148,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: CONFIG_ENTRY) -> bool:
             SERVICE_AUDIT_SECURITY,
             SERVICE_SET_ADVANCED,
             SERVICE_BULK_SET,
+            SERVICE_SET_LNM,
             SERVICE_RETRY_FAILED,
             SERVICE_SCAN_HOTSPOTS,
             SERVICE_PROVISION_HOTSPOT,
@@ -405,6 +407,29 @@ def _async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_LNM,
+        _set_lnm,
+        schema=vol.Schema(
+            {
+                vol.Optional("site"): cv.string,
+                vol.Optional("mac"): cv.string,
+                vol.Optional("all"): cv.boolean,
+                vol.Optional("all_shelly"): cv.boolean,
+                vol.Optional("model"): cv.string,
+                vol.Optional("addr"): cv.string,
+                vol.Optional("instance_id"): vol.All(vol.Coerce(int), vol.Range(min=200, max=299)),
+                vol.Optional("tx_enable"): cv.boolean,
+                vol.Optional("tx_components"): cv.string,
+                vol.Optional("rx_enable"): cv.boolean,
+                vol.Optional("rpc_enable"): cv.boolean,
+                vol.Optional("delete"): cv.boolean,
+            },
+            extra=vol.ALLOW_EXTRA,
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
 
 
 def _selectors(call: ServiceCall) -> dict[str, Any]:
@@ -592,6 +617,44 @@ async def _bulk_set(call: ServiceCall) -> dict[str, int] | None:
     if not updates:
         raise ServiceValidationError("Choose at least one setting to change")
     started = runtime.start_bulk_apply([card.entry_id for card in chosen], updates)
+    if call.return_response:
+        return {"started": started}
+    return None
+
+
+async def _set_lnm(call: ServiceCall) -> dict[str, int] | None:
+    from .groups import select_cards
+    from .lnm import LnmInputError, change_from_service
+
+    runtime = _runtime(call.hass, call)
+    try:
+        change = change_from_service(dict(call.data))
+    except LnmInputError as err:
+        raise ServiceValidationError(str(err)) from err
+    cards = runtime.device_cards()
+    data = call.data
+    if data.get("all") or data.get("all_shelly"):
+        chosen = cards
+    elif data.get("model"):
+        chosen = select_cards(cards, "model", model=str(data["model"]))
+    else:
+        chosen = []
+    device_ids = _ids(data.get("device_id"))
+    area_ids = _ids(data.get("area_id"))
+    if device_ids or area_ids or data.get("mac"):
+        entries = runtime._select_shelly_entries(
+            device_ids=device_ids,
+            area_ids=area_ids,
+            mac=data.get("mac"),
+            all_shelly=False,
+            model_contains=None,
+        )
+        ids = {entry.entry_id for entry in entries}
+        picked = [card for card in cards if card.entry_id in ids]
+        chosen = [card for card in chosen if card.entry_id in ids] if data.get("model") else picked
+    if not chosen:
+        raise ServiceValidationError("Choose all, a model, an area, a MAC, or devices")
+    started = runtime.start_lnm_apply([card.entry_id for card in chosen], change)
     if call.return_response:
         return {"started": started}
     return None

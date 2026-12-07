@@ -28,11 +28,16 @@ async def async_setup_entry(
     entities: list[SwitchEntity] = [ProvisioningSwitch(runtime), AutoAdoptSwitch(runtime)]
     for shelly_entry in hass.config_entries.async_entries(SHELLY_DOMAIN):
         entities.extend(advanced_switches(runtime, shelly_entry))
+        entities.extend(lnm_switches(runtime, shelly_entry))
     async_add_entities(entities)
 
 
 def advanced_switches(runtime: FleetRuntime, shelly_entry: ConfigEntry) -> list[SwitchEntity]:
     return [AdvancedSwitch(runtime, shelly_entry, key) for key in SWITCH_SETTINGS]
+
+
+def lnm_switches(runtime: FleetRuntime, shelly_entry: ConfigEntry) -> list[SwitchEntity]:
+    return [LnmSwitch(runtime, shelly_entry, key) for key in ("lnm_tx", "lnm_rx", "lnm_rpc")]
 
 
 class ProvisioningSwitch(FleetEntity, SwitchEntity):
@@ -150,3 +155,74 @@ class AdvancedSwitch(CoordinatorEntity, SwitchEntity):
         except Exception as err:  # noqa: BLE001
             raise HomeAssistantError(str(err)) from err
         self.coordinator.patch_setting(self._key, read_back)
+
+
+_LNM_FIELDS = {"lnm_tx": "tx_enable", "lnm_rx": "rx_enable", "lnm_rpc": "rpc_enable"}
+
+
+class LnmSwitch(CoordinatorEntity, SwitchEntity):
+    """Transmit, receive, or RPC for the lowest LNM instance on one Shelly.
+
+    Creating and deleting a group, and choosing the address and TX components,
+    is done from Configure. These switches only change the flag the device
+    already has. A control you disable stays off.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = True
+    _attr_has_entity_name = True
+
+    def __init__(self, runtime: FleetRuntime, shelly_entry: ConfigEntry, key: str) -> None:
+        super().__init__(runtime.device_coordinator(shelly_entry))
+        self.runtime = runtime
+        self._shelly_entry = shelly_entry
+        self._key = key
+        self._field = _LNM_FIELDS[key]
+        self._attr_unique_id = f"{shelly_entry.entry_id}_{key}"
+        self._attr_translation_key = key
+        self._attr_device_info = shelly_device_info(runtime.hass, shelly_entry)
+
+    def _primary(self) -> dict | None:
+        lnm = (self.coordinator.data or {}).get("lnm") or {}
+        if not lnm.get("supported"):
+            return None
+        instances = lnm.get("instances") or []
+        if not instances:
+            return None
+        return instances[0]
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._primary() is not None
+
+    @property
+    def is_on(self) -> bool:
+        primary = self._primary()
+        if primary is None:
+            return False
+        return bool(primary.get(self._field))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        primary = self._primary()
+        if primary is None:
+            return {}
+        return {"instance": primary.get("id"), "address": primary.get("addr")}
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._write(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self._write(False)
+
+    async def _write(self, value: bool) -> None:
+        primary = self._primary()
+        if primary is None or primary.get("id") is None:
+            raise HomeAssistantError("This device has no Local Network Messaging group")
+        try:
+            read_back = await self.runtime.write_lnm_switch(
+                self._shelly_entry, self._key, value, int(primary["id"])
+            )
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+        self.coordinator.patch_lnm(int(primary["id"]), self._field, read_back)
