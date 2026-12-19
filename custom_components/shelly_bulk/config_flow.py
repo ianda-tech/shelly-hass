@@ -29,6 +29,15 @@ from homeassistant.helpers.selector import (
 from .device_settings import CHANNEL_KEYS, channel_updates
 from .device_type import CONSUMPTION_LABELS, CONSUMPTION_TYPES
 from .groups import confirmation_text, fields_for, model_options, room_options, select_cards, ticked_updates
+from .lnm import (
+    DEFAULT_ADDR,
+    LnmInputError,
+    bulk_change_from_form,
+    describe_change,
+    parse_multicast_address,
+    parse_tx_components,
+    summary_text,
+)
 from .pairing import valid_initial_states
 from .security import SECURE_OPTION_DEFAULTS
 from .const import (
@@ -745,6 +754,7 @@ class ShellyBulkOptionsFlow(OptionsFlow):
         user_input: dict[str, Any] | None,
         *,
         include_none: bool,
+        include_same_model: bool = False,
     ) -> ConfigFlowResult:
         runtime = self._fleet()
         if runtime is None:
@@ -753,12 +763,21 @@ class ShellyBulkOptionsFlow(OptionsFlow):
         if not self._bulk_cards and not include_none:
             return self.async_abort(reason="no_devices")
         options = [("all", "All Shellies"), ("model", "By model"), ("room", "By room"), ("unnamed", "Only unnamed devices"), ("individual", "Pick individually")]
+        if include_same_model and getattr(self, "_lnm_model", ""):
+            options.insert(0, ("same_model", "Same model"))
         if include_none:
             options.insert(0, ("none", "Don't copy"))
         if user_input is not None:
             kind = str(user_input["group"])
             if kind == "none":
+                if getattr(self, "_bulk_purpose", "") == "lnm_copy":
+                    note = getattr(self, "_lnm_note", "") or "Saved this device. No other devices were changed."
+                    return self.async_abort(reason="lnm_saved", description_placeholders={"note": note})
                 return self.async_abort(reason="device_saved")
+            if kind == "same_model":
+                self._bulk_kind = "model"
+                self._bulk_model = str(getattr(self, "_lnm_model", "") or "")
+                return await self._open_bulk_confirm()
             self._bulk_kind = kind
             if kind in {"all", "unnamed"}:
                 return await self._open_bulk_confirm()
@@ -814,10 +833,12 @@ class ShellyBulkOptionsFlow(OptionsFlow):
             model=getattr(self, "_bulk_model", ""),
             room=getattr(self, "_bulk_room", ""),
             entry_ids=getattr(self, "_bulk_ids", set()),
-            exclude_id=getattr(self, "_edit_id", "") if self._bulk_purpose == "copy" else "",
+            exclude_id=getattr(self, "_edit_id", "") if self._bulk_purpose in {"copy", "lnm_copy"} else "",
         )
         self._bulk_chosen = chosen
         if not chosen:
+            if getattr(self, "_bulk_purpose", "") == "lnm_copy":
+                return self.async_abort(reason="lnm_no_targets")
             return self.async_abort(reason="no_devices")
         if self._bulk_purpose == "device_type":
             return await self.async_step_device_type_form()
@@ -825,9 +846,15 @@ class ShellyBulkOptionsFlow(OptionsFlow):
 
     async def async_step_bulk_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         summary = confirmation_text(self._bulk_chosen)
+        if self._bulk_purpose == "lnm_copy":
+            summary = summary + "\n\n" + describe_change(getattr(self, "_lnm_updates", {}) or {})
         if user_input is not None:
             if self._bulk_purpose == "copy":
                 return self._start_bulk(self._bulk_updates)
+            if self._bulk_purpose == "lnm_copy":
+                return self._start_lnm(self._lnm_updates)
+            if self._bulk_purpose == "lnm":
+                return await self.async_step_lnm_bulk()
             self._bulk_fields = fields_for(self._bulk_chosen)
             return await self.async_step_bulk_fields()
         return self.async_show_form(
@@ -849,6 +876,245 @@ class ShellyBulkOptionsFlow(OptionsFlow):
             dimmers_only = bool(self._bulk_chosen) and all(card.dimmer for card in self._bulk_chosen)
             schema.update(_bulk_value_field(key, dimmers_only=dimmers_only))
         return self.async_show_form(step_id="bulk_fields", data_schema=vol.Schema(schema))
+
+    async def async_step_lnm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose one device or a group for Local Network Messaging."""
+        if user_input is not None:
+            if str(user_input.get("target")) == "group":
+                self._bulk_purpose = "lnm"
+                return await self.async_step_lnm_group()
+            return await self.async_step_lnm_device()
+        return self.async_show_form(
+            step_id="lnm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("target", default="device"): _choice(
+                        [("device", "One device"), ("group", "A group")]
+                    )
+                }
+            ),
+        )
+
+    async def async_step_lnm_device(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Pick one Shelly and read its LNM groups."""
+        runtime = self._fleet()
+        if runtime is None:
+            return self.async_abort(reason="not_loaded")
+        choices = runtime.adopted_device_choices()
+        if not choices:
+            return self.async_abort(reason="no_devices")
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            self._edit_id = str(user_input["device"])
+            try:
+                view = await runtime.read_device_lnm(self._edit_id)
+            except Exception:  # noqa: BLE001
+                errors["base"] = "not_reachable"
+            else:
+                if not view.support.supported:
+                    return self.async_abort(
+                        reason="lnm_unsupported",
+                        description_placeholders={"reason": view.support.reason},
+                    )
+                picked = next(item for item in choices if item["id"] == self._edit_id)
+                self._lnm_model = picked.get("model") or ""
+                self._lnm_view = view
+                return await self.async_step_lnm_instance()
+        return self.async_show_form(
+            step_id="lnm_device",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("device"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[{"value": item["id"], "label": item["label"]} for item in choices],
+                            mode=SelectSelectorMode.DROPDOWN,
+                            sort=True,
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_lnm_instance(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose a group to edit, or delete one."""
+        runtime = self._fleet()
+        if runtime is None:
+            return self.async_abort(reason="not_loaded")
+        view = self._lnm_view
+        errors: dict[str, str] = {}
+        details = getattr(self, "_lnm_details", "none")
+        by_id = {str(item.id): item for item in view.instances}
+        options = [("new", f"New group ({DEFAULT_ADDR})")]
+        options.extend((str(item.id), f"{item.id} · {item.addr}") for item in view.instances)
+        if user_input is not None:
+            selected = str(user_input["instance"])
+            delete = bool(user_input.get("delete"))
+            if selected == "new" and delete:
+                errors["delete"] = "lnm_delete"
+            elif delete:
+                item = by_id[selected]
+                try:
+                    result = await runtime.save_device_lnm(
+                        self._edit_id,
+                        {"action": "delete", "instance_id": item.id, "addr": item.addr},
+                    )
+                except Exception:  # noqa: BLE001
+                    errors["base"] = "not_reachable"
+                else:
+                    if result.status != "ok":
+                        errors["base"] = "not_applied"
+                        details = result.reason or "not applied"
+                        self._lnm_details = details
+                    else:
+                        self._lnm_updates = {
+                            "action": "delete",
+                            "addr": item.addr,
+                            "filter_components": True,
+                        }
+                        self._lnm_note = f"Deleted group {item.addr} on this device."
+                        self._bulk_purpose = "lnm_copy"
+                        return await self.async_step_lnm_copy()
+            else:
+                self._lnm_selected = None if selected == "new" else by_id[selected]
+                return await self.async_step_lnm_edit()
+        return self.async_show_form(
+            step_id="lnm_instance",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("instance", default="new"): _choice(options),
+                    vol.Required("delete", default=False): BooleanSelector(),
+                }
+            ),
+            errors=errors,
+            description_placeholders={"summary": summary_text(view), "details": details},
+        )
+
+    async def async_step_lnm_edit(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Create or update one group. The address defaults to 239.255.0.1:3333."""
+        runtime = self._fleet()
+        if runtime is None:
+            return self.async_abort(reason="not_loaded")
+        item = getattr(self, "_lnm_selected", None)
+        view = self._lnm_view
+        errors: dict[str, str] = {}
+        details = "none"
+        components = ", ".join(view.tx_choices) or "none"
+        if user_input is not None:
+            try:
+                addr = parse_multicast_address(str(user_input.get("addr") or ""))
+                tx_components = parse_tx_components(user_input.get("tx_components"))
+            except LnmInputError as err:
+                errors[err.field if err.field in {"addr", "tx_components"} else "base"] = (
+                    "invalid_addr" if err.field == "addr" else "invalid_components"
+                )
+            else:
+                change: dict[str, Any] = {
+                    "action": "upsert",
+                    "addr": addr,
+                    "tx_enable": bool(user_input.get("tx_enable")),
+                    "tx_components": tx_components,
+                    "rx_enable": bool(user_input.get("rx_enable")),
+                    "rpc_enable": bool(user_input.get("rpc_enable")),
+                    "filter_components": False,
+                }
+                if item is not None:
+                    change["instance_id"] = item.id
+                try:
+                    result = await runtime.save_device_lnm(self._edit_id, change)
+                except LnmInputError as err:
+                    errors[err.field if err.field in {"addr", "tx_components"} else "base"] = (
+                        "invalid_addr" if err.field == "addr" else "invalid_components"
+                    )
+                except Exception:  # noqa: BLE001
+                    errors["base"] = "not_reachable"
+                else:
+                    if result.status != "ok":
+                        errors["base"] = "not_applied"
+                        details = result.reason or "not applied"
+                    else:
+                        copied = dict(change)
+                        copied["filter_components"] = True
+                        copied.pop("instance_id", None)
+                        self._lnm_updates = copied
+                        self._lnm_note = result.reason or "Saved this device."
+                        self._bulk_purpose = "lnm_copy"
+                        return await self.async_step_lnm_copy()
+        current_addr = item.addr if item is not None and item.addr else DEFAULT_ADDR
+        schema = vol.Schema(
+            {
+                vol.Required("addr", default=current_addr): TextSelector(),
+                vol.Required("tx_enable", default=bool(item.tx_enable) if item is not None else False): BooleanSelector(),
+                vol.Optional(
+                    "tx_components",
+                    default=", ".join(item.tx_components) if item is not None else "",
+                ): TextSelector(),
+                vol.Required("rx_enable", default=bool(item.rx_enable) if item is not None else False): BooleanSelector(),
+                vol.Required("rpc_enable", default=bool(item.rpc_enable) if item is not None else False): BooleanSelector(),
+            }
+        )
+        return self.async_show_form(
+            step_id="lnm_edit",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"components": components, "details": details},
+        )
+
+    async def async_step_lnm_group(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Group picker for a bulk LNM change."""
+        self._bulk_purpose = "lnm"
+        return await self._group_step("lnm_group", user_input, include_none=False)
+
+    async def async_step_lnm_copy(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Copy the group just saved. Same model is one of the choices."""
+        self._bulk_purpose = "lnm_copy"
+        return await self._group_step(
+            "lnm_copy",
+            user_input,
+            include_none=True,
+            include_same_model=True,
+        )
+
+    async def async_step_lnm_bulk(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Ticked LNM settings. Unticked fields are not sent."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                change = bulk_change_from_form(user_input)
+            except LnmInputError as err:
+                errors[err.field if err.field in {"addr", "tx_components"} else "base"] = (
+                    "invalid_addr" if err.field == "addr" else "invalid_components"
+                )
+            else:
+                if change is None:
+                    return self.async_abort(reason="nothing_selected")
+                return self._start_lnm(change)
+        return self.async_show_form(
+            step_id="lnm_bulk",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("addr", default=DEFAULT_ADDR): TextSelector(),
+                    vol.Required("change_tx_enable", default=False): BooleanSelector(),
+                    vol.Required("tx_enable", default=False): BooleanSelector(),
+                    vol.Required("change_tx_components", default=False): BooleanSelector(),
+                    vol.Optional("tx_components", default=""): TextSelector(),
+                    vol.Required("change_rx_enable", default=False): BooleanSelector(),
+                    vol.Required("rx_enable", default=False): BooleanSelector(),
+                    vol.Required("change_rpc_enable", default=False): BooleanSelector(),
+                    vol.Required("rpc_enable", default=False): BooleanSelector(),
+                    vol.Required("change_delete", default=False): BooleanSelector(),
+                }
+            ),
+            errors=errors,
+            description_placeholders={"count": str(len(self._bulk_chosen))},
+        )
+
+    def _start_lnm(self, change: dict[str, Any]) -> ConfigFlowResult:
+        runtime = self._fleet()
+        count = 0
+        if runtime is not None:
+            count = runtime.start_lnm_apply([card.entry_id for card in self._bulk_chosen], change)
+        return self.async_abort(reason="lnm_started", description_placeholders={"count": str(count)})
 
     def _start_bulk(self, updates: dict[str, Any]) -> ConfigFlowResult:
         runtime = self._fleet()

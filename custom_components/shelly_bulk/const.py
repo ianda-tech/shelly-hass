@@ -7,7 +7,7 @@ from typing import Final
 DOMAIN: Final = "shelly_bulk"
 SHELLY_DOMAIN: Final = "shelly"
 MANUFACTURER: Final = "Innovate and Automate"
-VERSION: Final = "0.3.5"
+VERSION: Final = "0.3.6"
 
 # Home Assistant's Shelly flow uses these step ids (core dev, November 2026).
 STEP_BLUETOOTH_CONFIRM: Final = "bluetooth_confirm"
@@ -89,6 +89,7 @@ OPTIONS_MENU: Final = (
     "edit_device",
     "bulk_change",
     "device_type",
+    "lnm",
 )
 
 POLL_INTERVAL_SECONDS: Final = 3.0
@@ -139,6 +140,7 @@ SERVICE_SECURE_DEVICES: Final = "secure_devices"
 SERVICE_AUDIT_SECURITY: Final = "audit_security"
 SERVICE_SET_ADVANCED: Final = "set_advanced"
 SERVICE_BULK_SET: Final = "bulk_set"
+SERVICE_SET_LNM: Final = "set_lnm"
 SERVICE_RETRY_FAILED: Final = "retry_failed"
 SERVICE_SCAN_HOTSPOTS: Final = "scan_hotspots"
 SERVICE_PROVISION_HOTSPOT: Final = "provision_hotspot"
@@ -155,6 +157,7 @@ SERVICES: Final = (
     SERVICE_AUDIT_SECURITY,
     SERVICE_SET_ADVANCED,
     SERVICE_BULK_SET,
+    SERVICE_SET_LNM,
     SERVICE_RETRY_FAILED,
     SERVICE_SCAN_HOTSPOTS,
     SERVICE_PROVISION_HOTSPOT,

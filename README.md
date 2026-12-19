@@ -8,7 +8,7 @@
 [![Latest release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fianda-tech%2Fshelly-hass%2Fmain%2Fcustom_components%2Fshelly_bulk%2Fmanifest.json&query=%24.version&prefix=v&label=Latest%20release&style=for-the-badge&color=2ea44f)](https://github.com/ianda-tech/shelly-hass/releases/latest)
 [![released](https://img.shields.io/github/release-date/ianda-tech/shelly-hass?label=released&style=for-the-badge)](https://github.com/ianda-tech/shelly-hass/releases/latest)
 
-**Current version: 0.3.5.** Bump this line in the same change as `version` in `custom_components/shelly_bulk/manifest.json`.
+**Current version: 0.3.6.** Bump this line in the same change as `version` in `custom_components/shelly_bulk/manifest.json`.
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/github/license/ianda-tech/shelly-hass)](LICENSE)
@@ -76,6 +76,8 @@ The arrow back to "heard" is advertisement range, not a promise that a Shelly ca
 | Pro models with Ethernet, after they are on the LAN: Shelly Installer can still apply a profile over IP | Battery devices are in scope but the setup window is about 3 minutes, and you may have to wake them |
 
 Profiles are sent with Gen2+ RPC (`Sys.SetConfig`, `WiFi.SetConfig`, `Cloud.SetConfig`, `BLE.SetConfig`, `Input.SetConfig`, `Switch.SetConfig`, `Light.SetConfig`, and the same shape for `RGB`, `RGBW`, and `CCT`, plus `Shelly.SetAuth`, `Shelly.CheckForUpdate`, and `Shelly.Update`). If a model rejects a field, that field is skipped and the rest of the profile still applies. The report says what was skipped.
+
+Local Network Messaging is not part of adoption or the profile. It is configured afterwards, from Configure, and only on devices whose firmware includes it.
 
 ## Requirements
 
@@ -341,6 +343,41 @@ Each core Shelly shows **MAC address** and **IP address** on its device page. Th
 
 On each adopted Shelly's device page, **Input behaviour**, **Power-on state**, and **Auto off delay** are enabled. A dimmer also has **Fade rate** and **Transition**. Changing one writes it to the device and shows the value the device read back, so the same controls work on a dashboard.
 
+## Local network messaging
+
+Local Network Messaging (LNM) is Shelly's preview UDP multicast API. Devices in one group share an address and a port, and they exchange status and commands on the LAN with no cloud. Shelly Installer talks to it with `LNM.GetConfig`, `LNM.SetConfig`, `LNM.GetStatus`, `LNM.Create`, and `LNM.Delete`. Whether the component is compiled in is read from `Shelly.ListMethods`. Firmware and model come from `Shelly.GetDeviceInfo`.
+
+The default address is `239.255.0.1:3333`. A device supports up to five groups, ids 200–299. Changing the address makes `LNM.SetConfig` return `restart_required`. Shelly Installer stores that and does not reboot the device. The other settings apply immediately.
+
+**Configure → Local network messaging** has the same shape as the other device settings:
+
+- **One device** reads the groups already on that Shelly. You create a group, edit its address, transmit list, receive, and RPC, or delete it. Transmit components are keys such as `switch:0`. The form then offers to copy that group. **Same model** is one of the choices, along with all, room, unnamed, and a short individual list. **Don't copy** leaves the change on this device.
+- **A group** uses that same picker. The confirmation lists the devices. Every setting starts unticked. Only ticked settings are sent, in the background, about five devices at a time. The address selects the group. A device that does not already use that address gets a new group. Delete removes the group at that address. Progress is a notification, and each skipped device includes the reason.
+
+A device is skipped, with a reason, when any of these is true:
+
+| Check | Skip reason |
+| --- | --- |
+| Firmware older than `2.0.0-beta3` | That version is named. `2.0.0-beta3` and anything newer, including `2.0.0` and `2.0.1-beta2`, are new enough. |
+| `Shelly.ListMethods` has no `LNM.*` method | Local Network Messaging is not present. If `ListMethods` itself fails, `LNM.GetConfig` is tried: error `-105` means the method exists and that instance does not, and `404` / `No handler` means the component is absent. |
+| Battery model, including Plus H&T, Plus Smoke, H&T Gen3, and Flood Gen4 | Battery-powered devices do not support it. |
+| Shelly 2PM Gen4, Plus Plug UK, Plus Uni | Those models do not have enough flash for it. |
+| End-of-life Gen2, the feature-frozen `1.7.x` models (Plus 1, Plus 1PM, Plus 2PM, Plus PM Mini, Plus I4, Plus Plug S, Plus Plug US, Plus H&T, Plus 0-10V Dimmer, BLU Gateway) | They do not receive the 2.0 firmware. |
+
+If the component is present and the firmware is new enough, the model list does not block the device. A later firmware that adds LNM is picked up from the device.
+
+On each Shelly's device page:
+
+- **Local network messaging** shows `Unsupported`, `Not configured`, the address when there is one group, or `2 groups` when there are more. Attributes list each group: address, transmit, transmit components, receive, RPC, messages sent, messages received, and the `since` timestamp from `LNM.GetStatus`.
+- **LNM messages sent** and **LNM messages received** are the sums of `tx_msgs` and `rx_msgs`.
+- **LNM transmit**, **LNM receive**, and **LNM RPC** switch the lowest instance id. The attributes name that id and address. Creating a group, deleting one, and editing the address or the transmit list are done from Configure.
+
+These controls are enabled when the integration adds them. A control you switch off stays off after an upgrade.
+
+`shelly_bulk.set_lnm` is the service form of the same change. Omit a field and it is not sent. `addr` defaults to `239.255.0.1:3333`. `delete: true` removes the group at that address.
+
+The API is a preview and can change. Shelly Installer does not send `LNM.Call`, and it does not parse the binary UDP payload. Brightness, colour, and `btn_down` need firmware `2.0.1-beta2`; the gate here is `2.0.0-beta3`, which is when Shelly documents the rest of LNM.
+
 ## Advanced settings
 
 Each core Shelly gets config switches and selects: Bluetooth, Bluetooth RPC, scanner mode, cloud, access point, MQTT, eco mode, status LED, debug logging, input behaviour, and power-on state. They are enabled. Changing one reads the new value back from the device.
@@ -496,6 +533,7 @@ A device that is advertising with Bluetooth RPC off raises **Shelly setup window
 | Adopted, then core Shelly wants a reauth | The device login was set. Shelly Installer writes `admin` and that password onto the Shelly entry after `Shelly.SetAuth`. If the device rebooted mid-write, enter that same password in the Shelly reauth form. |
 | Dimmer fade "skipped" | That model has no `button_fade_rate` or `transition_duration`. The note in the report names the field. |
 | Power-on brightness not sent | The component config has no brightness field Shelly Installer is willing to guess. |
+| Local network messaging skipped | The notification names the reason: firmware older than 2.0.0-beta3, the component is not in `Shelly.ListMethods`, a battery model, 2PM Gen4, Plus Plug UK, Plus Uni, or an end-of-life Gen2. |
 | Many identical devices, the wrong one joined | Use the allowlist. Shelly Installer will not adopt a MAC that is not on it while that option is on. |
 | Gen1 never appears | Expected. Gen1 has no Bluetooth RPC. |
 | Provisioning mode turned off on its own | The timeout elapsed, or you reloaded the entry (changing options reloads it and stops the loop). |

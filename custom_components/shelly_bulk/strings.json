@@ -71,7 +71,8 @@
           "add_device": "Add device",
           "edit_device": "Edit a device",
           "bulk_change": "Bulk change settings",
-          "device_type": "Device type"
+          "device_type": "Device type",
+          "lnm": "Local network messaging"
         }
       },
       "wifi": {
@@ -292,6 +293,77 @@
         "title": "Confirm",
         "description": "{summary}"
       },
+      "lnm": {
+        "title": "Local network messaging",
+        "description": "Devices in one group use the same multicast address and port. The default is 239.255.0.1:3333. This is a preview Shelly API and needs firmware 2.0.0-beta3 or newer. Battery devices, Shelly 2PM Gen4, Plus Plug UK, Plus Uni, and end-of-life Gen2 models are skipped, and so is a device whose firmware does not have the component.",
+        "data": {
+          "target": "Apply to"
+        }
+      },
+      "lnm_device": {
+        "title": "Local network messaging",
+        "description": "Pick an adopted Shelly. The next step reads its groups from the device.",
+        "data": {
+          "device": "Device"
+        }
+      },
+      "lnm_instance": {
+        "title": "Local network messaging",
+        "description": "{summary}\n\nChoose a group to edit, or tick delete. Fields that were not accepted: {details}.",
+        "data": {
+          "instance": "Group",
+          "delete": "Delete this group"
+        }
+      },
+      "lnm_edit": {
+        "title": "Local network messaging",
+        "description": "This device can send: {components}. Saving writes the group and reads it back. Leave the address blank to use 239.255.0.1:3333. Changing the address needs a device restart, which Shelly Installer does not do. Fields that were not accepted: {details}.",
+        "data": {
+          "addr": "Multicast address",
+          "tx_enable": "Transmit",
+          "tx_components": "Transmit components",
+          "rx_enable": "Receive",
+          "rpc_enable": "RPC"
+        },
+        "data_description": {
+          "addr": "ip:port, for example 239.255.0.1:3333. The first number is 224-239. The port is 1024-65535.",
+          "tx_components": "Component keys separated by commas, for example switch:0, input:0."
+        }
+      },
+      "lnm_group": {
+        "title": "Local network messaging",
+        "description": "Choose devices by group. You confirm how many will change before any device is touched. Unsupported devices are skipped, with the reason.",
+        "data": {
+          "group": "Devices"
+        }
+      },
+      "lnm_copy": {
+        "title": "Copy this group to other devices",
+        "description": "Choose a group. Same model copies onto the other devices of this model. The change runs in the background. Don't copy leaves it on this device only.",
+        "data": {
+          "group": "Devices"
+        }
+      },
+      "lnm_bulk": {
+        "title": "Local network messaging",
+        "description": "The address picks the group. The default is 239.255.0.1:3333. A device that does not already have that address gets a new group when you tick a setting. Only ticked settings are sent. Delete removes the group at that address and ignores the other ticks. This will update {count} devices. An address change needs a device restart. Shelly Installer does not reboot the device.",
+        "data": {
+          "addr": "Multicast address",
+          "change_tx_enable": "Change transmit",
+          "tx_enable": "Transmit",
+          "change_tx_components": "Change transmit components",
+          "tx_components": "Transmit components",
+          "change_rx_enable": "Change receive",
+          "rx_enable": "Receive",
+          "change_rpc_enable": "Change RPC",
+          "rpc_enable": "RPC",
+          "change_delete": "Delete the group at this address"
+        },
+        "data_description": {
+          "addr": "ip:port. Blank uses 239.255.0.1:3333.",
+          "tx_components": "Component keys such as switch:0. A key this device does not have is skipped."
+        }
+      },
       "bulk_fields": {
         "title": "Settings to change",
         "description": "Every field starts unchanged. Only ticked fields are sent. Fields this group does not support are hidden.",
@@ -342,7 +414,10 @@
       "already_listed": "That MAC is already on the device list. Edit the CSV to change its name or room.",
       "not_applied": "The device did not keep this value. It was left as it is.",
       "not_reachable": "Shelly Installer could not open this device. Check that it is online.",
-      "confirm_profile": "Tick the box to change profile. The device reboots itself. No other change reboots it."
+      "confirm_profile": "Tick the box to change profile. The device reboots itself. No other change reboots it.",
+      "invalid_addr": "Use a multicast address and port, for example 239.255.0.1:3333. The first number is 224-239 and the port is 1024-65535.",
+      "invalid_components": "Transmit components are keys such as switch:0, separated by commas.",
+      "lnm_delete": "A new group cannot be deleted. Choose an existing group."
     },
     "abort": {
       "allowlist_imported": "Imported {count} devices into this Home Assistant instance.",
@@ -351,7 +426,11 @@
       "bulk_started": "Applying settings to {count} devices. Progress and results are in a notification, and in the report.",
       "device_saved": "Saved this device. No other devices were changed.",
       "nothing_selected": "No settings were ticked, so nothing was sent.",
-      "device_type_started": "Updating device type on {count} devices, one at a time. A profile change reboots that device, then its Shelly entry is reloaded."
+      "device_type_started": "Updating device type on {count} devices, one at a time. A profile change reboots that device, then its Shelly entry is reloaded.",
+      "lnm_unsupported": "{reason}",
+      "lnm_saved": "{note}",
+      "lnm_started": "Applying Local Network Messaging to {count} devices. Progress and the skip reasons are in a notification. An address change needs a device restart. Shelly Installer does not reboot the device.",
+      "lnm_no_targets": "No other devices are in that group."
     }
   },
   "entity": {
@@ -380,6 +459,19 @@
         "state": {
           "not_audited": "Not audited"
         }
+      },
+      "lnm": {
+        "name": "Local network messaging",
+        "state": {
+          "unsupported": "Unsupported",
+          "not_configured": "Not configured"
+        }
+      },
+      "lnm_tx_messages": {
+        "name": "LNM messages sent"
+      },
+      "lnm_rx_messages": {
+        "name": "LNM messages received"
       }
     },
     "select": {
@@ -441,7 +533,10 @@
       "eco_mode": {"name": "Eco mode"},
       "status_led": {"name": "Status LED"},
       "debug_logging": {"name": "Debug logging"},
-      "auto_adopt": {"name": "Auto-adopt nearby new Shellies"}
+      "auto_adopt": {"name": "Auto-adopt nearby new Shellies"},
+      "lnm_tx": {"name": "LNM transmit"},
+      "lnm_rx": {"name": "LNM receive"},
+      "lnm_rpc": {"name": "LNM RPC"}
     },
     "button": {
       "find_shelly": {"name": "Find my Shelly"},
@@ -746,6 +841,25 @@
         "mac": {"name": "MAC", "description": "One Shelly from the hotspot scan. Leave empty to use the devices found by the last scan."},
         "all": {"name": "All found hotspots", "description": "Provision every setup AP from the scan, one at a time."},
         "dry_run": {"name": "Dry run", "description": "Report what would happen without joining an access point or changing wlan0."}
+      }
+    },
+    "set_lnm": {
+      "name": "Set local network messaging",
+      "description": "Create or update a Local Network Messaging group in the background. Only the fields you include are sent. The address defaults to 239.255.0.1:3333. Devices without the component, or with firmware older than 2.0.0-beta3, are skipped. An address change needs a device restart. This does not reboot the device.",
+      "fields": {
+        "device_id": {"name": "Devices", "description": "Core Shelly devices to update."},
+        "area_id": {"name": "Areas", "description": "Update every core Shelly device in these areas."},
+        "site": {"name": "Site", "description": "Shelly Installer site name when more than one entry exists."},
+        "mac": {"name": "MAC address", "description": "Optional device MAC."},
+        "all": {"name": "All Shellies", "description": "Update every core Shelly config entry."},
+        "model": {"name": "Model", "description": "Model code or name."},
+        "addr": {"name": "Multicast address", "description": "ip:port. Blank uses 239.255.0.1:3333."},
+        "instance_id": {"name": "Instance id", "description": "200 to 299. Omit to match the address, or to let the device pick a free id when creating."},
+        "tx_enable": {"name": "Transmit", "description": "LNM tx.enable."},
+        "tx_components": {"name": "Transmit components", "description": "Comma-separated component keys, for example switch:0, input:0."},
+        "rx_enable": {"name": "Receive", "description": "LNM rx.enable."},
+        "rpc_enable": {"name": "RPC", "description": "LNM rpc_enable. Required on a device that sends or runs LNM.Call."},
+        "delete": {"name": "Delete", "description": "Delete the group at this address, or the instance id when one is set."}
       }
     }
   }

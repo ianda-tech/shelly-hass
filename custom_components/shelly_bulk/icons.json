@@ -5,7 +5,10 @@
       "pending": {"default": "mdi:progress-clock"},
       "failed": {"default": "mdi:close-network"},
       "last_error": {"default": "mdi:alert-outline"},
-      "security_audit": {"default": "mdi:shield-check"}
+      "security_audit": {"default": "mdi:shield-check"},
+      "lnm": {"default": "mdi:access-point-network"},
+      "lnm_tx_messages": {"default": "mdi:upload"},
+      "lnm_rx_messages": {"default": "mdi:download"}
     },
     "switch": {
       "provisioning": {"default": "mdi:bluetooth-connect"},
@@ -16,7 +19,10 @@
       "mqtt": {"default": "mdi:transit-connection-variant"},
       "eco_mode": {"default": "mdi:leaf"},
       "status_led": {"default": "mdi:led-on"},
-      "debug_logging": {"default": "mdi:bug"}
+      "debug_logging": {"default": "mdi:bug"},
+      "lnm_tx": {"default": "mdi:upload"},
+      "lnm_rx": {"default": "mdi:download"},
+      "lnm_rpc": {"default": "mdi:access-point-network"}
     }
   },
   "services": {
@@ -29,6 +35,7 @@
     "import_allowlist": {"service": "mdi:file-import"},
     "secure_devices": {"service": "mdi:shield-lock"},
     "audit_security": {"service": "mdi:shield-search"},
-    "set_advanced": {"service": "mdi:tune"}
+    "set_advanced": {"service": "mdi:tune"},
+    "set_lnm": {"service": "mdi:access-point-network"}
   }
 }
